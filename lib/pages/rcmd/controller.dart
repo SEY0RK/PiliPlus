@@ -1,6 +1,7 @@
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models/common/rcmd_source.dart';
+import 'package:PiliPlus/models/model_video.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart'
     show RefreshImplMixin;
 import 'package:PiliPlus/pages/common/common_list_controller.dart';
@@ -12,6 +13,13 @@ class RcmdController extends CommonListController with RefreshImplMixin {
 
   /// 可在设置页切换后立即生效，无需重启
   RcmdSource rcmdSource = Pref.rcmdSource;
+
+  /// 每一轮刷新内已经出现过的视频，用于跨页去重和旧内容去重
+  final _seen = <Object>{};
+
+  /// 去重标识：优先视频 aid，其次 bvid，最后标题
+  static Object _dedupKey(BaseVideoItemModel item) =>
+      item.aid ?? item.bvid ?? item.title;
 
   int? lastRefreshAt;
   late bool savedRcmdTip = Pref.savedRcmdTip;
@@ -27,8 +35,11 @@ class RcmdController extends CommonListController with RefreshImplMixin {
   }
 
   @override
-  Future<LoadingState> customGetData() {
-    return switch (rcmdSource) {
+  Future<LoadingState> customGetData() async {
+    if (page == 0) {
+      _seen.clear();
+    }
+    final res = await switch (rcmdSource) {
       RcmdSource.app => VideoHttp.rcmdVideoListApp(freshIdx: page),
       // 桌面端：与官方 Windows 客户端一致，每次请求 30 条
       RcmdSource.desktop => VideoHttp.rcmdVideoList(
@@ -38,6 +49,13 @@ class RcmdController extends CommonListController with RefreshImplMixin {
       ),
       RcmdSource.web => VideoHttp.rcmdVideoList(freshIdx: page, ps: 20),
     };
+    if (res case Success(:final response)) {
+      return Success([
+        for (final item in response)
+          if (item is BaseVideoItemModel && _seen.add(_dedupKey(item))) item,
+      ]);
+    }
+    return res;
   }
 
   @override
@@ -53,10 +71,17 @@ class RcmdController extends CommonListController with RefreshImplMixin {
           if (savedRcmdTip) {
             lastRefreshAt = dataList.length;
           }
-          if (response.length > 200) {
-            dataList.addAll(response.take(50));
+          // 新内容里已经有的视频，不再从旧内容里重复追加
+          final old = [
+            for (final item in response)
+              if (item is! BaseVideoItemModel || !_seen.contains(_dedupKey(item)))
+                item,
+          ];
+          _seen.addAll(old.whereType<BaseVideoItemModel>().map(_dedupKey));
+          if (old.length > 200) {
+            dataList.addAll(old.take(50));
           } else {
-            dataList.addAll(response);
+            dataList.addAll(old);
           }
         }
       }
