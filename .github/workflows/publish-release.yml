@@ -60,8 +60,10 @@ jobs:
               exit 1
               ;;
           esac
-          echo "BUILD_SHA=$(echo "$INFO" | jq -r .headSha)" >> "$GITHUB_ENV"
-          echo "BUILD_TITLE=$(echo "$INFO" | jq -r .displayTitle)" >> "$GITHUB_ENV"
+          BUILD_SHA=$(echo "$INFO" | jq -r .headSha)
+          BUILD_TITLE=$(echo "$INFO" | jq -r .displayTitle)
+          echo "BUILD_SHA=$BUILD_SHA" >> "$GITHUB_ENV"
+          echo "BUILD_TITLE=$BUILD_TITLE" >> "$GITHUB_ENV"
           echo "检查通过：$WORKFLOW / $CONCLUSION / $BUILD_TITLE"
       - name: 下载该次构建的安装包
         uses: actions/download-artifact@v4
