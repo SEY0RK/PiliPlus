@@ -134,5 +134,5 @@ jobs:
             echo "- 固定版本：versionName \`2.2.0-fold6\` / versionCode \`20261223\`"
             echo "- 安装包：\`$APK_NAME\`"
             echo "- 覆盖安装：所有 Fold6 构建共用同一包名、签名和版本号，升级或回退都不会清除应用数据。"
-            echo "- 下一步：下载实机验证；确认合格后，运行「发布已验收的构建到 Release」，填写本次运行编号 #${{ github.run_number }}。"
+            echo "- 下一步：下载实机验证；确认合格后，运行「发布已验收的构建到 Release」，填写本次运行网址里的数字 ${{ github.run_id }}（不是 #${{ github.run_number }}）。"
           } >> "$GITHUB_STEP_SUMMARY"
