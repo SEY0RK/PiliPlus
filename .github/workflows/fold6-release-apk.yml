@@ -1,33 +1,49 @@
-name: Fold6 Release APK
+name: 构建 PiliPlus Fold6 安装包
+
 on:
   workflow_dispatch:
+    inputs:
+      note:
+        description: '本次改了什么（中文一句话，会显示在构建标题里）'
+        required: false
+        default: ''
+        type: string
+
+run-name: "构建 Fold6 安装包 #${{ github.run_number }} · ${{ inputs.note || '未填写备注' }}"
+
+concurrency:
+  group: piliplus-fold6-apk
+  cancel-in-progress: false
+
 jobs:
   android-release:
     runs-on: ubuntu-latest
     permissions: write-all
+    env:
+      APK_NAME: PiliPlus-Fold6-v2.2.0-r${{ github.run_number }}-arm64-v8a.apk
     steps:
-      - name: Checkout
+      - name: 拉取代码
         uses: actions/checkout@v7
         with: { fetch-depth: 0 }
-      - name: Setup Java
+      - name: 安装 Java 17
         uses: actions/setup-java@v5
         with:
           distribution: zulu
           java-version: "17"
           cache: gradle
-      - name: Setup Flutter
+      - name: 安装 Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version-file: pubspec.yaml
           cache: true
-      - name: Apply Patch
+      - name: 应用安卓补丁
         shell: pwsh
         run: lib/scripts/patch.ps1 android
-      - name: Prepare version
+      - name: 生成固定版本号（可覆盖安装 / 回退）
         shell: pwsh
         run: lib/scripts/build.ps1 android
-      - name: Restore fixed signing key from Actions cache
+      - name: 恢复固定签名密钥（Actions 缓存）
         id: signkey
         uses: actions/cache/restore@v4
         with:
@@ -35,7 +51,7 @@ jobs:
             android/app/fold6-release.p12
             android/fold6-signing.json
           key: fold6-signing-key-v2
-      - name: Seed the signing key on a cache miss
+      - name: 缓存未命中时用 Secrets 重新生成密钥文件
         if: steps.signkey.outputs.cache-hit != 'true'
         shell: bash
         env:
@@ -43,14 +59,14 @@ jobs:
           SIGN_STORE_PASSWORD: ${{ secrets.FOLD6_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$SIGN_KEYSTORE_BASE64" || { echo "::error::signing cache miss and FOLD6_KEYSTORE_BASE64 is empty"; exit 1; }
-          test -n "$SIGN_STORE_PASSWORD" || { echo "::error::signing cache miss and FOLD6_KEYSTORE_PASSWORD is empty"; exit 1; }
+          test -n "$SIGN_KEYSTORE_BASE64" || { echo "::error::签名缓存未命中，且 FOLD6_KEYSTORE_BASE64 为空"; exit 1; }
+          test -n "$SIGN_STORE_PASSWORD" || { echo "::error::签名缓存未命中，且 FOLD6_KEYSTORE_PASSWORD 为空"; exit 1; }
           mkdir -p android/app
           printf '%s' "$SIGN_KEYSTORE_BASE64" | base64 -d > android/app/fold6-release.p12
           printf '{"keystore_file":"fold6-release.p12","alias":"fold6key","store_password":"%s","key_password":"%s"}\n' \
             "$SIGN_STORE_PASSWORD" "$SIGN_STORE_PASSWORD" > android/fold6-signing.json
           test -s android/app/fold6-release.p12
-      - name: Save the signing key to Actions cache
+      - name: 保存签名密钥到 Actions 缓存
         if: steps.signkey.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -58,34 +74,33 @@ jobs:
             android/app/fold6-release.p12
             android/fold6-signing.json
           key: fold6-signing-key-v2
-      - name: Write key.properties
+      - name: 写入 key.properties
         shell: bash
         run: |
           set -euo pipefail
           PW=$(sed -n 's/.*"store_password":"\([^"]*\)".*/\1/p' android/fold6-signing.json)
           ALIAS=$(sed -n 's/.*"alias":"\([^"]*\)".*/\1/p' android/fold6-signing.json)
-          test -n "$PW" || { echo "::error::the restored key metadata has no store password"; exit 1; }
+          test -n "$PW" || { echo "::error::恢复的密钥信息里没有口令"; exit 1; }
           printf 'storeFile=fold6-release.p12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$PW" "$ALIAS" "$PW" > android/key.properties
           sed 's/Password=.*/Password=***/' android/key.properties
-      - name: Record the signing key fingerprint
+      - name: 记录签名密钥指纹
         shell: bash
         run: sha256sum android/app/fold6-release.p12
-      - name: Build release APK
+      - name: 构建 release APK
         run: flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define-from-file=pili_release.json --no-pub
-      - name: Rename and assert single ABI
+      - name: 重命名并检查只包含 arm64-v8a
         shell: bash
         run: |
           set -euo pipefail
           ls -l build/app/outputs/flutter-apk/
           APK=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          test -f "$APK" || { echo "::error::arm64-v8a APK was not produced"; exit 1; }
-          OUT=PiliPlus_fold6_release_arm64-v8a.apk
-          cp "$APK" "$OUT"
-          ABIS=$(unzip -Z1 "$OUT" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u)
-          echo "ABIs in APK: $ABIS"
-          test "$ABIS" = "arm64-v8a" || { echo "::error::APK is not single-ABI arm64-v8a: $ABIS"; exit 1; }
-          ls -l "$OUT" 
-      - name: Verify the fixed signing certificate
+          test -f "$APK" || { echo "::error::没有生成 arm64-v8a APK"; exit 1; }
+          cp "$APK" "$APK_NAME"
+          ABIS=$(unzip -Z1 "$APK_NAME" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u)
+          echo "APK 内的 ABI: $ABIS"
+          test "$ABIS" = "arm64-v8a" || { echo "::error::APK 不是单一 arm64-v8a: $ABIS"; exit 1; }
+          ls -l "$APK_NAME"
+      - name: 校验签名证书（必须与固定证书一致）
         shell: bash
         run: |
           set -euo pipefail
@@ -93,13 +108,31 @@ jobs:
           if [ -z "$APKSIGNER" ]; then
             APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -path '*build-tools*/apksigner' -type f | sort -V | tail -1)
           fi
-          "$APKSIGNER" verify --print-certs PiliPlus_fold6_release_arm64-v8a.apk | tee certs.txt
+          "$APKSIGNER" verify --print-certs "$APK_NAME" | tee certs.txt
           grep -qi '97af542399882a8e6fe6c7ca9f80e8a955f32e0a97c2b86e8602b0883a42568e' certs.txt \
-            || { echo "::error::APK is not signed with the fixed fold6 key"; exit 1; }
-      - name: Upload artifact
+            || { echo "::error::APK 不是用固定 fold6 密钥签名的"; exit 1; }
+      - name: 上传安装包到 Actions（供实机验证）
+        id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: PiliPlus_fold6_release_arm64-v8a.apk
-          path: PiliPlus_fold6_release_arm64-v8a.apk
+          name: PiliPlus-Fold6-安装包-第${{ github.run_number }}次
+          path: ${{ env.APK_NAME }}
           if-no-files-found: error
           archive: false
+      - name: 写入中文构建摘要
+        if: always()
+        shell: bash
+        env:
+          NOTE: ${{ inputs.note }}
+        run: |
+          {
+            echo "## PiliPlus Fold6 安装包"
+            echo ""
+            echo "- 构建编号：#${{ github.run_number }}"
+            echo "- 本次备注：${NOTE:-未填写备注}"
+            echo "- 代码提交：${{ github.sha }}"
+            echo "- 固定版本：versionName \`2.2.0-fold6\` / versionCode \`20261223\`"
+            echo "- 安装包：\`$APK_NAME\`"
+            echo "- 覆盖安装：所有 Fold6 构建共用同一包名、签名和版本号，升级或回退都不会清除应用数据。"
+            echo "- 下一步：下载实机验证；确认合格后，运行「发布已验收的构建到 Release」，填写本次运行编号 #${{ github.run_number }}。"
+          } >> "$GITHUB_STEP_SUMMARY"
